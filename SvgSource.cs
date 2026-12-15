@@ -51,9 +51,9 @@ namespace vcarve
             var contents = new List<string>();
             foreach (var s in _svgpaths)
             {
-                contents.Add(VisualizeBBox(s));
-                contents.Add(VisualizeContour(s));
-                contents.Add(VisualizeSegments(s));
+                //contents.Add(VisualizeBBox(s));
+                //contents.Add(VisualizeContour(s));
+                //contents.Add(VisualizeSegments(s));
                 contents.Add(VisualizeNormals(s));
             }
 
@@ -292,6 +292,7 @@ namespace vcarve
                     case "z":
                         direction += (initial.x - current.x) * (initial.y + current.y);
                         if (winding == 0) winding = direction > 0 ? -1 : 1;
+                        Console.WriteLine($"winding = {direction}");
                         if (RTP((current - initial).Length) == 0) // No distance gap between the current and initial point - close with a join
                         {
                             if (currentNormal != initialNormal) // Only necessary to add the join if there is a normal gap
@@ -299,7 +300,7 @@ namespace vcarve
                                 var a = Segment.AngleBetween(currentNormal * winding, initialNormal * winding);
                                 if (a < 0) // Only for outer corners
                                     segments.Add(new JoinSegment(current, currentNormal * winding, initialNormal * winding) { pathIdx = pathIdx }); // Make sure the join normals already take winding into account
-                        }
+                            }
                         }
                         else // There is a distance gap - close with a line
                         {
@@ -310,7 +311,7 @@ namespace vcarve
                                 var a = Segment.AngleBetween(ls.NormalAt(1) * winding, initialNormal * winding);
                                 if (a < 0) // Only for outer corners
                                     segments.Add(new JoinSegment(initial, ls.NormalAt(1) * winding, initialNormal * winding) { pathIdx = pathIdx }); // Make sure the join normals already take winding into account
-                        }
+                            }
                         }
                         segments.Where(s => s.pathIdx == pathIdx).ToList().ForEach(s => s.winding = winding);
                         current = initial;
@@ -559,6 +560,7 @@ namespace vcarve
         {
             var sb = new StringBuilder();
             var pi = -1;
+            var si = 1;
             foreach (var seg in s)
             {
                 if (seg.pathIdx != pi)
@@ -566,6 +568,7 @@ namespace vcarve
                     pi = seg.pathIdx;
                     sb.AppendLine($"<!-- new subpath #{pi}, winding={seg.winding} -->");
                 }
+                sb.AppendLine($"<!-- #{si++} {seg.GetType().Name} -->");
 
                 switch (seg)
                 {
@@ -575,6 +578,8 @@ namespace vcarve
                             Point p = cbseg.PointAt(t);
                             Point n = cbseg.NormalAt(t);
                             n = n.Normalize();
+                            if (!double.IsFinite(n.y))
+                                break;
                             sb.AppendSvgLine(p, p + n, 0.1, "lime");
                         }
                         break;
@@ -584,6 +589,8 @@ namespace vcarve
                             Point p = qbseg.PointAt(t);
                             Point n = qbseg.NormalAt(t);
                             n = n.Normalize();
+                            if (!double.IsFinite(n.y))
+                                break;
                             sb.AppendSvgLine(p, p + n, 0.1, "lime");
                         }
                         break;
@@ -593,6 +600,8 @@ namespace vcarve
                             for (var t = 0d; t <= 1; t += .1)
                             {
                                 Point p = line.PointAt(t);
+                                if (!double.IsFinite(n.y))
+                                    break;
                                 sb.AppendSvgLine(p, p + n, 0.1, "lime");
                             }
                         }
@@ -601,6 +610,8 @@ namespace vcarve
                         for (double t = 0; t <= 1; t = Math.Round(t + TraceStep, tsNoD))
                         {
                             Point n = join.NormalAt(t);
+                            if (!double.IsFinite(n.y))
+                                break;
                             sb.AppendSvgLine(join.Start, join.Start + n, 0.1, "lime");
                         }
                         break;
