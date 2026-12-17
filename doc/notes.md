@@ -21,6 +21,8 @@ Is it rendered clockwise? Can we see some other indication that this letter is u
 
 Some curves loop back on themselves: The control point is near but beyond the endpoint resulting in a kind of 'hook' shape. The normals near the end point (tip of the hook) point outwards, either crossing the curve itself or the adjacent segment.
 
+Tool placements are checked against the filled region using curves flattened to 0.0001 SVG units. G-code coordinates are rounded to machine precision; depths may be reduced and unsafe moves are replaced by retracts. Narrow details may therefore be missed. SVG transforms and stylesheet-defined fill rules are not handled by the parser, and toolpaths should be simulated before cutting.
+
 ## Improvements
 
 ### GCode simplification/crunching

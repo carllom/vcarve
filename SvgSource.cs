@@ -28,11 +28,29 @@ namespace vcarve
             Thread.CurrentThread.CurrentCulture = CultureInfo.InvariantCulture;
             using var fstream = File.OpenText(path);
             using var xmlReader = XmlReader.Create(fstream);
+            var fillRules = new List<string>();
 
             while (xmlReader.Read())
             {
                 if (xmlReader.NodeType == XmlNodeType.Element)
                 {
+                    while (fillRules.Count > xmlReader.Depth) fillRules.RemoveAt(fillRules.Count - 1);
+                    var inheritedRule = fillRules.Count == 0 ? "nonzero" : fillRules[^1];
+                    var fillRule = xmlReader.GetAttribute("fill-rule") ?? inheritedRule;
+                    var style = xmlReader.GetAttribute("style");
+                    if (style != null)
+                    {
+                        foreach (var declaration in style.Split(';'))
+                        {
+                            var parts = declaration.Split(':', 2);
+                            if (parts.Length == 2 && parts[0].Trim() == "fill-rule")
+                                fillRule = parts[1].Trim();
+                        }
+                    }
+                    if (fillRule == "inherit") fillRule = inheritedRule;
+                    if (fillRule != "nonzero" && fillRule != "evenodd")
+                        throw new NotSupportedException($"Unsupported SVG fill-rule '{fillRule}'.");
+                    fillRules.Add(fillRule);
                     if (xmlReader.Name == "path")
                     {
                         var d = xmlReader.GetAttribute("d");
@@ -40,7 +58,8 @@ namespace vcarve
                         if (s?.Count() > 0)
                         {
                             _svgpaths.Add(s);
-                            _toolpaths.Add(RenderToolPath(s));
+                            var region = new FillRegion(s, fillRule == "evenodd");
+                            _toolpaths.Add(PrepareToolPath(RenderToolPath(s, region), region));
                         }
 
                     }
@@ -342,7 +361,7 @@ namespace vcarve
             return segments;
         }
 
-        private IEnumerable<ToolPathSegment> RenderToolPath(IEnumerable<Segment> segments)
+        private IEnumerable<ToolPathSegment> RenderToolPath(IEnumerable<Segment> segments, FillRegion region)
         {
             List<ToolPathSegment> result = new();
             int segidx = 1, count = segments.Count();
@@ -363,7 +382,7 @@ namespace vcarve
                         {
                             Point p = cbSeg.PointAt(t); // Point on traced curve
                             Point n = cbSeg.NormalAt(t); // Normal at current t
-                            var opt = FindOptimalDepth(neighbourSegs, t, p, n);
+                            var opt = FindOptimalDepth(neighbourSegs, t, p, n, region);
                             result.Add(new(opt.toolCenter, opt.depth, cbSeg.pathIdx));
                         }
                         break;
@@ -372,7 +391,7 @@ namespace vcarve
                         {
                             Point p = qbSeg.PointAt(t); // Point on traced curve
                             Point n = qbSeg.NormalAt(t); // Normal at current t
-                            var opt = FindOptimalDepth(neighbourSegs, t, p, n);
+                            var opt = FindOptimalDepth(neighbourSegs, t, p, n, region);
                             result.Add(new(opt.toolCenter, opt.depth, qbSeg.pathIdx));
                         }
                         break;
@@ -381,7 +400,7 @@ namespace vcarve
                         {
                             Point p = line.PointAt(t); // Point on line
                             Point n = line.NormalAt(t); // Line normal
-                            var opt = FindOptimalDepth(neighbourSegs, t, p, n);
+                            var opt = FindOptimalDepth(neighbourSegs, t, p, n, region);
                             result.Add(new(opt.toolCenter, opt.depth, line.pathIdx));
                         }
                         break;
@@ -390,7 +409,7 @@ namespace vcarve
                         {
                             Point p = join.Start; // Join point
                             Point n = join.NormalAt(t);
-                            var opt = FindOptimalDepth(neighbourSegs, t, p, n);
+                            var opt = FindOptimalDepth(neighbourSegs, t, p, n, region);
                             result.Add(new(opt.toolCenter, opt.depth, join.pathIdx));
                         }
                         break;
@@ -403,7 +422,7 @@ namespace vcarve
             return result;
         }
 
-        private (Point toolCenter, double depth) FindOptimalDepth(List<Segment> neighbourSegs, double t, Point source, Point normal)
+        private (Point toolCenter, double depth) FindOptimalDepth(List<Segment> neighbourSegs, double t, Point source, Point normal, FillRegion region)
         {
             Point tc = Point.Uninitalized;
             double depth = 0;
@@ -421,6 +440,11 @@ namespace vcarve
                 if (rdelt < RadiusStepResolution) break; // Break if rdelt is smaller than the precision
 
                 tc = source + normal * radius;
+                if (!region.ContainsCircle(tc, radius))
+                {
+                    dir = -1;
+                    continue;
+                }
                 
                 // binary search the closest point for all neighboring segments for the one with distance closest to r
                 foreach (var oSeg in neighbourSegs)
@@ -463,6 +487,39 @@ namespace vcarve
         }
 
         private string GCodePath(string path) => Path.Combine(Path.GetDirectoryName(path), $"{Path.GetFileNameWithoutExtension(path)}.gcode");
+        private IEnumerable<ToolPathSegment> PrepareToolPath(IEnumerable<ToolPathSegment> toolpath, FillRegion region)
+        {
+            var pathidx = -1;
+            Point previous = Point.Uninitalized;
+            double previousRadius = 0;
+            int adjustedDepths = 0, retractedMoves = 0;
+            foreach (var c in toolpath)
+            {
+                var center = new Point(RTP(c.p.x), RTP(c.p.y));
+                var depth = RTP(c.d);
+                if (!double.IsFinite(center.x) || !double.IsFinite(center.y) || !double.IsFinite(depth) || depth < 0)
+                    throw new InvalidOperationException("Cannot generate G-code for an invalid tool placement.");
+                var maximumRadius = region.MaximumRadius(center, machineSettings.Tool.Radius);
+                var maximumDepth = machineSettings.Tool.DepthAtRadius(maximumRadius);
+                var roundedMaximum = Math.Floor(maximumDepth / machineSettings.Precision + 1e-10) * machineSettings.Precision;
+                depth = Math.Min(depth, RTP(roundedMaximum));
+                var radius = machineSettings.Tool.RadiusAtDepth(depth);
+                if (depth != RTP(c.d)) adjustedDepths++;
+
+                var newPath = c.idx != pathidx;
+                c.retractBefore = !newPath && !region.ContainsMove(previous, previousRadius, center, radius);
+                if (c.retractBefore) retractedMoves++;
+                c.p = center;
+                c.d = depth;
+                pathidx = c.idx;
+                previous = center;
+                previousRadius = radius;
+            }
+            if (adjustedDepths > 0 || retractedMoves > 0)
+                Console.Error.WriteLine($"Adjusted {adjustedDepths} rounded depths and retracted for {retractedMoves} unsafe moves.");
+            return toolpath;
+        }
+
         private void RenderGCode(string path, IEnumerable<IEnumerable<ToolPathSegment>> toolpaths)
         {
             using var file = new StreamWriter(path);
@@ -480,14 +537,15 @@ namespace vcarve
             var pathidx = -1;
             foreach (var c in toolpath)
             {
-                if (c.idx != pathidx)
+                var newPath = c.idx != pathidx;
+                if (newPath || c.retractBefore)
                 {
-                    file.WriteLine("(new sub-path)");
+                    file.WriteLine(newPath ? "(new sub-path)" : "(retract for safe move)");
                     file.WriteLine("G00 Z0.5");
-                    file.WriteLine($"G00 X{RTP(c.p.x)} Y{RTP(-c.p.y)}");
+                    file.WriteLine($"G00 X{c.p.x} Y{-c.p.y}");
                     pathidx = c.idx;
                 }
-                file.WriteLine($"G01 X{RTP(c.p.x)} Y{RTP(-c.p.y)} Z{RTP(-c.d)}");
+                file.WriteLine($"G01 X{c.p.x} Y{-c.p.y} Z{-c.d}");
             }
         }
 
