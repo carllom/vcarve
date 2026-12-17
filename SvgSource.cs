@@ -353,6 +353,8 @@ namespace vcarve
                 cnt++;
 
                 var neighbourSegs = segments.Where(s => s != segment && segment.BoundingBox().DistanceTo(s.BoundingBox()) <= tooldiam).ToList(); // Get all segments that are within the tool radius of the current segment
+                if (segment is BezierSegment)
+                    neighbourSegs.Add(segment);
 
                 switch (segment)
                 {
@@ -407,6 +409,8 @@ namespace vcarve
             double depth = 0;
 
             double radius = 0;
+            double safeRadius = 0;
+            Point safeCenter = source;
             double rdelt = machineSettings.Tool.Radius;
             double dir = 1;
             while (Math.Abs(rdelt) >= 0.01)
@@ -430,10 +434,15 @@ namespace vcarve
                         break;
                     }
                 }
-                if (radius >= machineSettings.Tool.Radius && dir > 0) break; // Reached maximum depth
+                if (dir > 0)
+                {
+                    safeRadius = radius;
+                    safeCenter = tc;
+                    if (radius >= machineSettings.Tool.Radius) break; // Reached maximum depth
+                }
             }
-            depth = machineSettings.Tool.DepthAtRadius(radius);
-            return (tc, depth);
+            depth = machineSettings.Tool.DepthAtRadius(safeRadius);
+            return (safeCenter, depth);
         }
 
         private (Point point, double dist) ClosestPoint(Segment oseg, Point tc)
